@@ -18,8 +18,8 @@ struct CMFCommand: Hashable, CustomStringConvertible {
 
     var description: String { name }
 
-    /// Pairing messages travel in plaintext; everything else is AES encrypted.
-    var isEncrypted: Bool { self != .authPairRequest && self != .authPairReply }
+    /// Pairing messages and raw file chunks travel in plaintext; everything else is AES encrypted.
+    var isEncrypted: Bool { self != .authPairRequest && self != .authPairReply && self != .watchfaceChunkWrite }
 
     // MARK: Authentication
     static let authPairRequest       = CMFCommand(0xffff, 0x8047, "AUTH_PAIR_REQUEST")
@@ -63,6 +63,16 @@ struct CMFCommand: Hashable, CustomStringConvertible {
     static let workoutSummary        = CMFCommand(0x0057, 0x0001, "WORKOUT_SUMMARY")
     static let workoutGPS            = CMFCommand(0xffff, 0xa05a, "WORKOUT_GPS")
 
+    // MARK: Watch-face install (sent on the data channel FFE1, replies on FFE2)
+    static let watchfaceInit1        = CMFCommand(0xffff, 0x8052, "WATCHFACE_INIT_1")
+    static let watchfaceInit1Reply   = CMFCommand(0xffff, 0x0052, "WATCHFACE_INIT_1_REPLY")
+    static let watchfaceInit2        = CMFCommand(0xffff, 0x9063, "WATCHFACE_INIT_2")
+    static let watchfaceInit2Reply   = CMFCommand(0xffff, 0xa063, "WATCHFACE_INIT_2_REPLY")
+    static let watchfaceChunkRequest = CMFCommand(0xffff, 0xa064, "WATCHFACE_CHUNK_REQUEST")
+    static let watchfaceChunkWrite   = CMFCommand(0xffff, 0x9064, "WATCHFACE_CHUNK_WRITE")
+    static let watchfaceFinishAck1   = CMFCommand(0xffff, 0xa065, "WATCHFACE_FINISH_ACK_1")
+    static let watchfaceFinishAck2   = CMFCommand(0xffff, 0x9065, "WATCHFACE_FINISH_ACK_2")
+
     static let all: [CMFCommand] = [
         .authPairRequest, .authPairReply, .authPhoneName, .authWatchMac, .authNonceRequest,
         .authNonceReply, .authConfirmRequest, .authConfirmReply, .authFailed,
@@ -72,6 +82,8 @@ struct CMFCommand: Hashable, CustomStringConvertible {
         .activityFetch1, .activityFetchAck1, .activityFetch2, .activityFetchAck2, .activityData,
         .heartRateAuto, .heartRateWorkout, .heartRateResting, .sleepData, .spo2, .stress,
         .workoutSummary, .workoutGPS,
+        .watchfaceInit1, .watchfaceInit1Reply, .watchfaceInit2, .watchfaceInit2Reply,
+        .watchfaceChunkRequest, .watchfaceChunkWrite, .watchfaceFinishAck1, .watchfaceFinishAck2,
     ]
 
     private static let lookup: [UInt32: CMFCommand] = {

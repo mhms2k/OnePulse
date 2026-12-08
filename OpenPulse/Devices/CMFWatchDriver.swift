@@ -24,6 +24,7 @@ final class CMFWatchDriver: WearableDriver, CBPeripheralDelegate {
     private var cmdRead: CBCharacteristic?
     private var cmdWrite: CBCharacteristic?
     private var dataReadChar: CBCharacteristic?
+    private var dataWriteChar: CBCharacteristic?
     private var shellReadChar: CBCharacteristic?
     private var shellWriteChar: CBCharacteristic?
     private var pendingServiceDiscoveries = 0
@@ -45,6 +46,10 @@ final class CMFWatchDriver: WearableDriver, CBPeripheralDelegate {
     private var periodicSync: Timer?
     var settings = WatchSettings.load()
 
+    /// Watch-face file being installed, and a timer that aborts a stalled transfer.
+    private var upload: CMFWatchface?
+    private var uploadWatchdog: DispatchWorkItem?
+
     // MARK: Lifecycle
 
     override func start() {
@@ -59,6 +64,7 @@ final class CMFWatchDriver: WearableDriver, CBPeripheralDelegate {
         periodicSync = nil
         watchdog?.cancel()
         if isSyncing { finishSync(reason: "connection lost") }
+        if upload != nil { endUpload(success: false, message: "Watch-face install interrupted (connection lost)") }
         codec.reset()
         writeQueue.removeAll()
         writeInFlight = false
@@ -69,7 +75,7 @@ final class CMFWatchDriver: WearableDriver, CBPeripheralDelegate {
             emit(.status("Not authenticated yet"))
             return
         }
-        guard !isSyncing else { return }
+        guard !isSyncing, upload == nil else { return }
         isSyncing = true
         pending = HealthBatch(source: CMFRecords.source)
         emit(.syncStarted)
@@ -112,6 +118,7 @@ final class CMFWatchDriver: WearableDriver, CBPeripheralDelegate {
             case Self.commandRead: cmdRead = c
             case Self.commandWrite: cmdWrite = c
             case Self.dataRead: dataReadChar = c
+            case Self.dataWrite: dataWriteChar = c
             case Self.shellRead: shellReadChar = c
             case Self.shellWrite: shellWriteChar = c
             default: break
@@ -237,6 +244,41 @@ final class CMFWatchDriver: WearableDriver, CBPeripheralDelegate {
         case .workoutSummary:
             collect { pending.workouts += try CMFRecords.workouts(payload) }
 
+        case .watchfaceInit1Reply:
+            guard let face = upload else { break }
+            guard payload.first == 0x01 else {
+                return endUpload(success: false, message: "The watch isn't ready for a new face (code \(payload.hex)). Try again in a minute.")
+            }
+            sendData(.watchfaceInit2, CMFWatchfaceTransfer.init2Payload(size: face.bytes.count, id: UInt32.random(in: 1...UInt32.max)))
+            armUploadWatchdog()
+
+        case .watchfaceInit2Reply:
+            guard upload != nil else { break }
+            guard payload.first == 0x01 else {
+                return endUpload(success: false, message: "The watch declined the face (code \(payload.hex)). It may be made for a different model, or the watch storage is full.")
+            }
+            emit(.transfer(0))
+            emit(.status("Installing watch face… 0%"))
+            armUploadWatchdog()
+
+        case .watchfaceChunkRequest:
+            guard let face = upload, let request = CMFWatchfaceTransfer.chunkRequest(payload) else {
+                log(.error, "Unexpected watch-face chunk request \(payload.hex)")
+                break
+            }
+            emit(.transfer(request.progress))
+            emit(.status("Installing watch face… \(request.progress)%"))
+            sendData(.watchfaceChunkWrite, CMFWatchfaceTransfer.slice(face.bytes, for: request), quiet: true)
+            armUploadWatchdog()
+
+        case .watchfaceFinishAck1:
+            sendData(.watchfaceFinishAck2, [0xA5])
+            if payload.first == 0x01 {
+                endUpload(success: true, message: "Watch face installed")
+            } else {
+                endUpload(success: false, message: "The watch reported an error after the transfer (code \(payload.hex)).")
+            }
+
         default:
             break
         }
@@ -255,6 +297,44 @@ final class CMFWatchDriver: WearableDriver, CBPeripheralDelegate {
         periodicSync?.invalidate()
         periodicSync = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { [weak self] _ in self?.sync() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.sync() }
+    }
+
+    // MARK: Watch faces
+
+    override func installWatchface(_ face: CMFWatchface) {
+        guard phase == .ready else { return emit(.status("Not authenticated yet")) }
+        guard upload == nil else { return emit(.status("A watch face is already being installed")) }
+        guard dataWriteChar != nil else { return fail("This watch doesn't expose the data channel needed for watch faces.") }
+        if isSyncing { finishSync(reason: "paused for watch-face install") }
+        upload = face
+        log(.info, "Installing watch face \"\(face.name)\" (\(face.bytes.count) bytes)")
+        emit(.transfer(0))
+        emit(.status("Preparing watch face…"))
+        sendData(.watchfaceInit1, [0xA5])
+        armUploadWatchdog()
+    }
+
+    private func armUploadWatchdog() {
+        uploadWatchdog?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.endUpload(success: false, message: "Watch-face install timed out — the watch stopped asking for data.")
+        }
+        uploadWatchdog = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: item)
+    }
+
+    private func endUpload(success: Bool, message: String) {
+        uploadWatchdog?.cancel()
+        uploadWatchdog = nil
+        guard upload != nil else { return }
+        upload = nil
+        emit(.transfer(nil))
+        if success {
+            log(.info, message)
+            emit(.status(message))
+        } else {
+            fail(message)
+        }
     }
 
     // MARK: Sync bookkeeping
@@ -292,6 +372,18 @@ final class CMFWatchDriver: WearableDriver, CBPeripheralDelegate {
             let frames = try codec.encode(cmd, payload: payload)
             let shown = cmd == .authPairRequest ? "<\(payload.count) bytes>" : payload.hex
             log(.tx, "\(cmd) \(shown)")
+            for f in frames { write(f, to: c) }
+        } catch {
+            log(.error, "Encode \(cmd) failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Sends a command on the data channel (FFE1), used for file transfers.
+    private func sendData(_ cmd: CMFCommand, _ payload: [UInt8], quiet: Bool = false) {
+        guard let c = dataWriteChar else { return }
+        do {
+            let frames = try codec.encode(cmd, payload: payload)
+            log(.tx, quiet ? "\(cmd) \(payload.count) bytes in \(frames.count) frames" : "\(cmd) \(payload.hex)")
             for f in frames { write(f, to: c) }
         } catch {
             log(.error, "Encode \(cmd) failed: \(error.localizedDescription)")

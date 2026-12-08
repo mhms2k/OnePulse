@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreBluetooth
+import UniformTypeIdentifiers
 
 struct DevicesView: View {
     @EnvironmentObject private var bluetooth: BluetoothManager
@@ -102,6 +103,9 @@ struct DeviceCard: View {
     var device: KnownDevice
     @EnvironmentObject private var bluetooth: BluetoothManager
     @State private var confirmForget = false
+    @State private var pickFace = false
+    @State private var chosenFace: CMFWatchface?
+    @State private var faceError: String?
 
     private var isConnected: Bool { bluetooth.connected.contains(device.id) }
     private var isSyncing: Bool { bluetooth.syncing.contains(device.id) }
@@ -129,6 +133,13 @@ struct DeviceCard: View {
                 }
             }
 
+            if let progress = bluetooth.transfers[device.id] {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Installing watch face… \(progress)%").font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+                    ProgressView(value: Double(progress), total: 100).tint(Theme.strain)
+                }
+            }
+
             HStack(spacing: 16) {
                 StatCell(label: "Last sync", value: device.lastSync.map { $0.formatted(.relative(presentation: .named)) } ?? "Never")
                 if let fw = device.firmware { StatCell(label: "Firmware", value: fw) }
@@ -142,6 +153,10 @@ struct DeviceCard: View {
                     action("Find", symbol: "bell.and.waves.left.and.right") { bluetooth.find(device) }
                 }
                 Menu {
+                    if device.kind == .cmfWatch && isConnected {
+                        Button("Install watch face…", systemImage: "applewatch.watchface") { pickFace = true }
+                            .disabled(bluetooth.transfers[device.id] != nil)
+                    }
                     if isConnected {
                         Button("Disconnect", systemImage: "bolt.horizontal.circle") { bluetooth.disconnect(device) }
                     }
@@ -154,6 +169,26 @@ struct DeviceCard: View {
                         .foregroundStyle(Theme.textPrimary)
                 }
             }
+        }
+        .fileImporter(isPresented: $pickFace, allowedContentTypes: [.data]) { result in
+            loadFace(result)
+        }
+        .confirmationDialog("Install \"\(chosenFace?.name ?? "")\"?", isPresented: Binding(
+            get: { chosenFace != nil }, set: { if !$0 { chosenFace = nil } }
+        ), titleVisibility: .visible) {
+            Button("Install on watch") {
+                if let face = chosenFace { bluetooth.installWatchface(face, on: device) }
+                chosenFace = nil
+            }
+        } message: {
+            Text("\(ByteCountFormatter.string(fromByteCount: Int64(chosenFace?.bytes.count ?? 0), countStyle: .file)). Keep the watch close to the iPhone and the app open until it finishes.")
+        }
+        .alert("Can't use this file", isPresented: Binding(
+            get: { faceError != nil }, set: { if !$0 { faceError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(faceError ?? "")
         }
         .confirmationDialog("Forget \(device.name)?", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("Forget", role: .destructive) { bluetooth.forget(device) }
@@ -169,6 +204,17 @@ struct DeviceCard: View {
                 .frame(maxWidth: .infinity).frame(height: 40)
                 .background(primary ? Theme.strain : Theme.cardRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .foregroundStyle(primary ? Color.black : Theme.textPrimary)
+        }
+    }
+
+    private func loadFace(_ result: Result<URL, Error>) {
+        do {
+            let url = try result.get()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            chosenFace = try CMFWatchface([UInt8](Data(contentsOf: url)))
+        } catch {
+            faceError = error.localizedDescription
         }
     }
 

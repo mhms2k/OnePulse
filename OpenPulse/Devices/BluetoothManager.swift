@@ -21,6 +21,8 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
     @Published private(set) var connected: Set<UUID> = []
     @Published private(set) var syncing: Set<UUID> = []
     @Published private(set) var liveHeartRate: Int?
+    /// Watch-face install progress (0…100) per device while a transfer is running.
+    @Published private(set) var transfers: [UUID: Int] = [:]
     @Published private(set) var log: [LogLine] = []
     @Published var showAllDevices = false
     @Published var watchSettings = WatchSettings.load() {
@@ -137,6 +139,14 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
 
     func find(_ device: KnownDevice) { drivers[device.id]?.find() }
 
+    func installWatchface(_ face: CMFWatchface, on device: KnownDevice) {
+        guard let driver = drivers[device.id], connected.contains(device.id) else {
+            status[device.id] = "Connect the watch first"
+            return
+        }
+        driver.installWatchface(face)
+    }
+
     func clearLog() { log.removeAll() }
 
     var logText: String { log.map(\.formatted).joined(separator: "\n") }
@@ -202,6 +212,7 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         drivers[id] = nil
         connected.remove(id)
         syncing.remove(id)
+        transfers[id] = nil
         if liveHeartRate != nil, devices.first(where: { $0.id == id })?.kind == .heartRateSensor { liveHeartRate = nil }
         status[id] = "Disconnected"
         append(.info, peripheral.name ?? "Device", "Disconnected\(error.map { ": \($0.localizedDescription)" } ?? "")")
@@ -234,6 +245,8 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         case .failed(let message):
             status[id] = message
             syncing.remove(id)
+        case .transfer(let progress):
+            transfers[id] = progress
         }
     }
 

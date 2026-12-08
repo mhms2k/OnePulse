@@ -21,6 +21,7 @@ stores everything **on the iPhone**, and turns raw data into three daily scores 
 | **Strength trainer** | Log sets, reps and weight; volume, personal records (est. 1RM) and weekly strength time |
 | **Weekly plan & report** | Goals for workouts, strength minutes, sleep and steps; last 7 days vs. the 7 before |
 | **Cycle tracking** | Log period starts; shows cycle day, phase and phase-specific guidance |
+| **Watch faces** (v1.2) | Devices › ⋯ › *Install watch face…* sends a CMF watch-face `.bin` package to the watch (validated first: header/footer, sizes, both CRCs) |
 
 Not included: the AI assistant, respiratory rate and skin temperature (the CMF watch doesn't expose them), haptic alarms, ECG, teams.
 

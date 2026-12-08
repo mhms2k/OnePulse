@@ -14,6 +14,8 @@ enum DriverEvent {
     case syncFinished
     case log(LogLine.Direction, String)
     case failed(String)
+    /// Watch-face install progress 0…100; `nil` when the transfer has ended.
+    case transfer(Int?)
 }
 
 /// Base class for a "driver" — the code that speaks one family of devices' protocol.
@@ -40,6 +42,8 @@ class WearableDriver: NSObject {
     /// Optional device-specific action (vibrate to find the watch).
     func find() {}
     func apply(_ settings: WatchSettings) {}
+    /// Install a watch-face package (only devices that support it override this).
+    func installWatchface(_ face: CMFWatchface) {}
 
     func emit(_ e: DriverEvent) { onEvent?(e) }
     func log(_ d: LogLine.Direction, _ text: String) { onEvent?(.log(d, text)) }
